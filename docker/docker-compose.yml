@@ -1,0 +1,120 @@
+version: '3.8'
+
+services:
+  # Database Service
+  db:
+    image: postgres:16-alpine
+    container_name: inferlytics-db
+    environment:
+      POSTGRES_DB: inferlytics
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: supersecretpassword
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d inferlytics"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    networks:
+      - inferlytics-net
+
+  # Redis Cache & Queue Storage
+  redis:
+    image: redis:7-alpine
+    container_name: inferlytics-redis
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    networks:
+      - inferlytics-net
+
+  # NestJS API Gateway Server
+  api:
+    build:
+      context: ../
+      dockerfile: docker/Dockerfile.api
+    container_name: inferlytics-api
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://postgres:supersecretpassword@db:5432/inferlytics?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      JWT_SECRET: productionjwtsecretkeychangeinprod
+      CB_FAILURE_THRESHOLD: 5
+      CB_RESET_TIMEOUT_MS: 30000
+      API_KEY: inferlytics_adm_key_2026
+    ports:
+      - "4000:4000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:4000/api/v1/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    networks:
+      - inferlytics-net
+
+  # Next.js 15 Web Portal Frontend
+  web:
+    build:
+      context: ../
+      dockerfile: docker/Dockerfile.web
+    container_name: inferlytics-web
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      NEXT_PUBLIC_API_URL: http://api:4000/api/v1
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    networks:
+      - inferlytics-net
+
+volumes:
+  pgdata:
+    name: inferlytics-pgdata
+  redisdata:
+    name: inferlytics-redisdata
+
+networks:
+  inferlytics-net:
+    name: inferlytics-network
+    driver: bridge

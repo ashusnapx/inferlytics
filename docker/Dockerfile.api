@@ -1,0 +1,37 @@
+# Stage 1: Build
+FROM node:20-alpine AS builder
+
+WORKDIR /usr/src/app
+
+COPY package*.json ./
+COPY tsconfig.base.json ./
+COPY turbo.json ./
+
+# Copy all packages and workspaces
+COPY packages ./packages
+COPY apps/api ./apps/api
+
+# Install dependencies and build shared modules first
+RUN npm ci
+RUN npx turbo run build --filter=@inferlytics/api...
+
+# Stage 2: Production Runner
+FROM node:20-alpine AS runner
+
+WORKDIR /usr/src/app
+ENV NODE_ENV=production
+
+COPY package*.json ./
+COPY tsconfig.base.json ./
+
+# Copy builds and source modules from builder
+COPY --from=builder /usr/src/app/packages ./packages
+COPY --from=builder /usr/src/app/apps/api ./apps/api
+COPY --from=builder /usr/src/app/node_modules ./node_modules
+
+EXPOSE 4000
+
+# Set non-root secure execution context
+USER node
+
+CMD ["npm", "run", "start:prod", "--workspace=apps/api"]
